@@ -1,0 +1,150 @@
+"""Playwright-based navigation agent for SentinelEye.
+
+Crawls target websites, captures screenshots, response headers, and cookies
+for downstream security analysis by the Gemini vision analyzer.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+from urllib.parse import urljoin, urlparse
+
+from playwright.async_api import async_playwright, Page, BrowserContext
+
+from backend.models.schemas import PageScreenshot
+
+logger = logging.getLogger(__name__)
+
+SCREENSHOT_DIR = os.environ.get(
+    "SCREENSHOT_DIR", os.path.join(tempfile.gettempdir(), "sentinel-eye-screenshots")
+)
+
+
+async def navigate_and_capture(
+    target_url: str,
+    max_pages: int = 5,
+    on_progress: callable | None = None,
+) -> list[PageScreenshot]:
+    """Navigate a website and capture screenshots with metadata.
+
+    Args:
+        target_url: Starting URL to scan.
+        max_pages: Maximum number of pages to visit.
+        on_progress: Optional async callback(message: str) for progress updates.
+
+    Returns:
+        List of PageScreenshot objects with screenshot paths and metadata.
+    """
+    os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+    visited: set[str] = set()
+    queue: list[str] = [str(target_url)]
+    results: list[PageScreenshot] = []
+    base_domain = urlparse(str(target_url)).netloc
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        context: BrowserContext = await browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            ignore_https_errors=True,
+        )
+        page: Page = await context.new_page()
+
+        while queue and len(results) < max_pages:
+            url = queue.pop(0)
+            normalized = _normalize_url(url)
+
+            if normalized in visited:
+                continue
+            visited.add(normalized)
+
+            if on_progress:
+                await on_progress(f"Navigating to {url} ({len(results) + 1}/{max_pages})")
+
+            try:
+                response = await page.goto(url, wait_until="networkidle", timeout=30_000)
+            except Exception as exc:
+                logger.warning("Failed to navigate to %s: %s", url, exc)
+                continue
+
+            # Wait for any lazy-loaded content
+            await page.wait_for_timeout(1000)
+
+            # Capture screenshot
+            screenshot_path = os.path.join(
+                SCREENSHOT_DIR, f"page_{len(results):03d}.png"
+            )
+            await page.screenshot(path=screenshot_path, full_page=True)
+
+            # Gather metadata
+            response_headers: dict[str, str] = {}
+            status_code = 200
+            if response:
+                status_code = response.status
+                response_headers = await response.all_headers()
+
+            cookies = await context.cookies(url)
+            title = await page.title()
+
+            results.append(
+                PageScreenshot(
+                    url=url,
+                    screenshot_path=screenshot_path,
+                    page_title=title,
+                    response_status=status_code,
+                    response_headers=response_headers,
+                    cookies=[_cookie_to_dict(c) for c in cookies],
+                )
+            )
+
+            # Discover same-domain links for further crawling
+            if len(results) < max_pages:
+                discovered = await _extract_links(page, base_domain)
+                for link in discovered:
+                    if _normalize_url(link) not in visited:
+                        queue.append(link)
+
+        await browser.close()
+
+    logger.info("Captured %d pages for %s", len(results), target_url)
+    return results
+
+
+async def _extract_links(page: Page, base_domain: str) -> list[str]:
+    """Extract same-domain links from the current page."""
+    try:
+        hrefs = await page.eval_on_selector_all(
+            "a[href]",
+            "els => els.map(e => e.href).filter(h => h.startsWith('http'))",
+        )
+    except Exception:
+        return []
+
+    same_domain: list[str] = []
+    for href in hrefs:
+        parsed = urlparse(href)
+        if parsed.netloc == base_domain and parsed.scheme in ("http", "https"):
+            clean = href.split("#")[0].rstrip("/")
+            if clean not in same_domain:
+                same_domain.append(clean)
+    return same_domain[:20]  # Cap discovery per page
+
+
+def _normalize_url(url: str) -> str:
+    """Normalize URL for deduplication."""
+    parsed = urlparse(url)
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+
+def _cookie_to_dict(cookie: dict) -> dict:
+    """Convert Playwright cookie object to a plain dict."""
+    return {
+        "name": cookie.get("name", ""),
+        "domain": cookie.get("domain", ""),
+        "path": cookie.get("path", "/"),
+        "secure": cookie.get("secure", False),
+        "httpOnly": cookie.get("httpOnly", False),
+        "sameSite": cookie.get("sameSite", ""),
+        "expires": cookie.get("expires", -1),
+    }

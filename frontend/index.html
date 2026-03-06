@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SentinelEye — AI Visual Security Inspector</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0b0f19;
+      --surface: #131a2b;
+      --surface-2: #1a2340;
+      --border: #243056;
+      --text: #e2e8f0;
+      --text-dim: #8892a8;
+      --accent: #3b82f6;
+      --critical: #ef4444;
+      --high: #f97316;
+      --medium: #eab308;
+      --low: #22c55e;
+      --info: #64748b;
+      --radius: 12px;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.6;
+    }
+
+    .container { max-width: 900px; margin: 0 auto; padding: 2rem 1.5rem; }
+
+    header { text-align: center; margin-bottom: 3rem; }
+    header h1 { font-size: 2.2rem; font-weight: 700; letter-spacing: -0.02em; }
+    header h1 span { color: var(--accent); }
+    header p { color: var(--text-dim); margin-top: 0.5rem; font-size: 1.05rem; }
+
+    .scan-form {
+      display: flex; gap: 0.75rem;
+      background: var(--surface);
+      padding: 1.25rem;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+    }
+    .scan-form input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 1rem;
+      color: var(--text);
+      font-size: 1rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    .scan-form input:focus { border-color: var(--accent); }
+    .scan-form input::placeholder { color: var(--text-dim); }
+    .scan-form select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      color: var(--text);
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 0.75rem 1.5rem;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s;
+      white-space: nowrap;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .status {
+      display: none;
+      margin-top: 1.5rem;
+      padding: 1rem 1.25rem;
+      background: var(--surface);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+    }
+    .status.visible { display: flex; align-items: center; gap: 0.75rem; }
+    .spinner {
+      width: 20px; height: 20px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status-text { color: var(--text-dim); font-size: 0.95rem; }
+
+    .report { display: none; margin-top: 2rem; }
+    .report.visible { display: block; }
+
+    .report-header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    .report-header h2 { font-size: 1.3rem; margin-bottom: 0.75rem; }
+    .report-meta { display: flex; gap: 1.5rem; flex-wrap: wrap; color: var(--text-dim); font-size: 0.9rem; }
+
+    .risk-score {
+      display: inline-flex; align-items: center; gap: 0.5rem;
+      font-size: 1.1rem; font-weight: 700; margin-top: 0.75rem;
+    }
+    .severity-badges { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      padding: 0.3rem 0.75rem; border-radius: 20px;
+      font-size: 0.8rem; font-weight: 600; text-transform: uppercase;
+    }
+    .badge.critical { background: rgba(239,68,68,0.15); color: var(--critical); }
+    .badge.high { background: rgba(249,115,22,0.15); color: var(--high); }
+    .badge.medium { background: rgba(234,179,8,0.15); color: var(--medium); }
+    .badge.low { background: rgba(34,197,94,0.15); color: var(--low); }
+    .badge.info { background: rgba(100,116,139,0.15); color: var(--info); }
+
+    .summary-text { margin-top: 1rem; color: var(--text-dim); line-height: 1.7; }
+
+    .page-section { margin-bottom: 1.5rem; }
+    .page-title {
+      font-size: 0.85rem; color: var(--text-dim);
+      margin-bottom: 0.75rem; padding-bottom: 0.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .finding {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      margin-bottom: 0.75rem;
+      border-left: 3px solid var(--info);
+    }
+    .finding.critical { border-left-color: var(--critical); }
+    .finding.high { border-left-color: var(--high); }
+    .finding.medium { border-left-color: var(--medium); }
+    .finding.low { border-left-color: var(--low); }
+
+    .finding-head { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; }
+    .finding-title { font-weight: 600; font-size: 1rem; }
+    .finding-category { font-size: 0.75rem; color: var(--text-dim); background: var(--surface-2); padding: 0.15rem 0.5rem; border-radius: 4px; }
+    .finding p { color: var(--text-dim); font-size: 0.9rem; margin-bottom: 0.4rem; }
+    .finding strong { color: var(--text); font-weight: 500; }
+
+    .no-findings {
+      text-align: center; padding: 3rem;
+      color: var(--low); font-size: 1.1rem;
+      background: var(--surface);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+    }
+
+    @media (max-width: 640px) {
+      .scan-form { flex-direction: column; }
+      .report-meta { flex-direction: column; gap: 0.5rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Sentinel<span>Eye</span></h1>
+      <p>AI-powered visual security inspection using Gemini multimodal vision</p>
+    </header>
+
+    <div class="scan-form">
+      <input type="url" id="urlInput" placeholder="Enter website URL (e.g. https://example.com)" />
+      <select id="maxPages">
+        <option value="3">3 pages</option>
+        <option value="5" selected>5 pages</option>
+        <option value="10">10 pages</option>
+      </select>
+      <button class="btn" id="scanBtn" onclick="startScan()">Scan</button>
+    </div>
+
+    <div class="status" id="status">
+      <div class="spinner" id="spinner"></div>
+      <span class="status-text" id="statusText">Starting scan...</span>
+    </div>
+
+    <div class="report" id="report"></div>
+  </div>
+
+  <script>
+    const API = window.location.origin;
+    let pollInterval = null;
+
+    async function startScan() {
+      const url = document.getElementById('urlInput').value.trim();
+      if (!url) return alert('Please enter a URL');
+
+      const maxPages = parseInt(document.getElementById('maxPages').value);
+      const btn = document.getElementById('scanBtn');
+      const status = document.getElementById('status');
+      const report = document.getElementById('report');
+
+      btn.disabled = true;
+      btn.textContent = 'Scanning...';
+      status.classList.add('visible');
+      report.classList.remove('visible');
+      while (report.firstChild) report.removeChild(report.firstChild);
+      document.getElementById('statusText').textContent = 'Starting scan...';
+
+      try {
+        const res = await fetch(`${API}/api/scan`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, max_pages: maxPages }),
+        });
+
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Failed to start scan');
+        }
+
+        const data = await res.json();
+        pollStatus(data.scan_id);
+      } catch (err) {
+        alert(`Error: ${err.message}`);
+        resetUI();
+      }
+    }
+
+    function pollStatus(scanId) {
+      if (pollInterval) clearInterval(pollInterval);
+
+      pollInterval = setInterval(async () => {
+        try {
+          const res = await fetch(`${API}/api/scan/${scanId}`);
+          const data = await res.json();
+
+          document.getElementById('statusText').textContent = data.progress || data.status;
+
+          if (data.status === 'completed') {
+            clearInterval(pollInterval);
+            document.getElementById('spinner').style.display = 'none';
+            document.getElementById('statusText').textContent = 'Scan complete!';
+            renderReport(data.report);
+            resetUI();
+          } else if (data.status === 'failed') {
+            clearInterval(pollInterval);
+            document.getElementById('spinner').style.display = 'none';
+            document.getElementById('statusText').textContent = 'Failed: ' + data.progress;
+            resetUI();
+          }
+        } catch {
+          clearInterval(pollInterval);
+          resetUI();
+        }
+      }, 1500);
+    }
+
+    function resetUI() {
+      const btn = document.getElementById('scanBtn');
+      btn.disabled = false;
+      btn.textContent = 'Scan';
+    }
+
+    /* ── Safe DOM-based report rendering (no innerHTML) ── */
+
+    function el(tag, attrs, ...children) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k === 'className') node.className = v;
+          else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+          else if (k === 'textContent') node.textContent = v;
+          else node.setAttribute(k, v);
+        }
+      }
+      for (const child of children) {
+        if (typeof child === 'string') node.appendChild(document.createTextNode(child));
+        else if (child) node.appendChild(child);
+      }
+      return node;
+    }
+
+    function renderReport(report) {
+      if (!report) return;
+
+      const container = document.getElementById('report');
+      while (container.firstChild) container.removeChild(container.firstChild);
+
+      const riskColor = report.overall_risk_score >= 7 ? 'var(--critical)' :
+                         report.overall_risk_score >= 5 ? 'var(--high)' :
+                         report.overall_risk_score >= 3 ? 'var(--medium)' : 'var(--low)';
+
+      // Report header
+      const header = el('div', { className: 'report-header' },
+        el('h2', {}, 'Security Report'),
+        el('div', { className: 'report-meta' },
+          el('span', {}, 'Target: ' + (report.target_url || '')),
+          el('span', {}, 'Pages scanned: ' + report.pages_scanned),
+          el('span', {}, 'Findings: ' + report.total_findings)
+        ),
+        el('div', { className: 'risk-score', style: { color: riskColor } },
+          'Risk Score: ' + report.overall_risk_score + '/10'
+        )
+      );
+
+      // Severity badges
+      const badges = el('div', { className: 'severity-badges' });
+      for (const [level, count] of Object.entries(report.severity_summary || {})) {
+        badges.appendChild(el('span', { className: 'badge ' + level }, count + ' ' + level));
+      }
+      header.appendChild(badges);
+
+      // Summary
+      if (report.summary) {
+        header.appendChild(el('div', { className: 'summary-text', textContent: report.summary }));
+      }
+
+      container.appendChild(header);
+
+      // Page findings
+      const pages = report.pages || [];
+      const hasFindings = pages.some(p => p.findings && p.findings.length > 0);
+
+      if (!hasFindings) {
+        container.appendChild(el('div', { className: 'no-findings' }, 'No security issues found. The target appears secure.'));
+      } else {
+        for (const page of pages) {
+          if (!page.findings || page.findings.length === 0) continue;
+
+          const section = el('div', { className: 'page-section' },
+            el('div', { className: 'page-title' },
+              page.url + (page.page_title ? ' — ' + page.page_title : '')
+            )
+          );
+
+          for (const f of page.findings) {
+            const finding = el('div', { className: 'finding ' + f.severity },
+              el('div', { className: 'finding-head' },
+                el('span', { className: 'badge ' + f.severity }, f.severity),
+                el('span', { className: 'finding-title' }, f.title || ''),
+                el('span', { className: 'finding-category' }, f.category || '')
+              ),
+              el('p', {}, f.description || '')
+            );
+
+            if (f.evidence) {
+              const evP = el('p', {});
+              evP.appendChild(el('strong', {}, 'Evidence: '));
+              evP.appendChild(document.createTextNode(f.evidence));
+              finding.appendChild(evP);
+            }
+
+            const recP = el('p', {});
+            recP.appendChild(el('strong', {}, 'Recommendation: '));
+            recP.appendChild(document.createTextNode(f.recommendation || ''));
+            finding.appendChild(recP);
+
+            section.appendChild(finding);
+          }
+
+          container.appendChild(section);
+        }
+      }
+
+      container.classList.add('visible');
+    }
+
+    document.getElementById('urlInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') startScan();
+    });
+  </script>
+</body>
+</html>
