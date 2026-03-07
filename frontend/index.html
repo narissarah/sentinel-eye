@@ -224,14 +224,23 @@
         });
 
         if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.detail || 'Failed to start scan');
+          let detail = 'Failed to start scan';
+          try {
+            const err = await res.json();
+            detail = err.detail || detail;
+          } catch { /* non-JSON error response */ }
+          throw new Error(detail);
         }
 
         const data = await res.json();
         pollStatus(data.scan_id);
       } catch (err) {
-        alert(`Error: ${err.message}`);
+        if (err instanceof TypeError && err.message.includes('fetch')) {
+          alert('Network error: Could not connect to the server. Is it running?');
+        } else {
+          alert(`Error: ${err.message}`);
+        }
+        status.classList.remove('visible');
         resetUI();
       }
     }

@@ -6,7 +6,6 @@ Uses the google-genai SDK as required by the hackathon.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -115,7 +114,13 @@ async def analyze_page(screenshot: PageScreenshot) -> PageAnalysis:
             ],
         )
 
-    findings = _parse_findings(response.text, screenshot.url)
+    # Guard against empty/missing response text
+    response_text = getattr(response, "text", None)
+    if not response_text:
+        logger.warning("Gemini returned empty response for %s", screenshot.url)
+        return PageAnalysis(url=screenshot.url, page_title=screenshot.page_title)
+
+    findings = _parse_findings(response_text, screenshot.url)
     return PageAnalysis(
         url=screenshot.url,
         page_title=screenshot.page_title,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
 
@@ -48,13 +48,25 @@ class ScanStatusResponse(BaseModel):
 # ── Internal domain models ─────────────────────────────────────────────
 
 
+class CookieInfo(BaseModel):
+    """Typed representation of a browser cookie for security analysis."""
+
+    name: str = ""
+    domain: str = ""
+    path: str = "/"
+    secure: bool = False
+    httpOnly: bool = False
+    sameSite: str = ""
+    expires: float = -1
+
+
 class PageScreenshot(BaseModel):
     url: str
     screenshot_path: str
     page_title: str = ""
     response_status: int = 200
     response_headers: dict[str, str] = Field(default_factory=dict)
-    cookies: list[dict] = Field(default_factory=list)
+    cookies: list[CookieInfo] = Field(default_factory=list)
 
 
 class Finding(BaseModel):
@@ -77,7 +89,7 @@ class PageAnalysis(BaseModel):
 class SecurityReport(BaseModel):
     scan_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     target_url: str
-    scanned_at: datetime = Field(default_factory=datetime.utcnow)
+    scanned_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     pages_scanned: int = 0
     total_findings: int = 0
     severity_summary: dict[str, int] = Field(default_factory=dict)

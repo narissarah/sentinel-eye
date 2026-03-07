@@ -6,10 +6,9 @@ risk scoring and severity summaries. Optionally uploads to GCS.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 
 from backend.models.schemas import (
     Finding,
@@ -54,7 +53,7 @@ def generate_report(
 
     report = SecurityReport(
         target_url=str(target_url),
-        scanned_at=datetime.utcnow(),
+        scanned_at=datetime.now(timezone.utc),
         pages_scanned=len(analyses),
         total_findings=len(all_findings),
         severity_summary=severity_summary,

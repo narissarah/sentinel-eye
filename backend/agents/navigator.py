@@ -9,11 +9,11 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
-from playwright.async_api import async_playwright, Page, BrowserContext
+from playwright.async_api import async_playwright, Page, BrowserContext, TimeoutError as PlaywrightTimeout
 
-from backend.models.schemas import PageScreenshot
+from backend.models.schemas import CookieInfo, PageScreenshot
 
 logger = logging.getLogger(__name__)
 
@@ -45,67 +45,88 @@ async def navigate_and_capture(
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
-        context: BrowserContext = await browser.new_context(
-            viewport={"width": 1280, "height": 900},
-            ignore_https_errors=True,
-        )
-        page: Page = await context.new_page()
-
-        while queue and len(results) < max_pages:
-            url = queue.pop(0)
-            normalized = _normalize_url(url)
-
-            if normalized in visited:
-                continue
-            visited.add(normalized)
-
-            if on_progress:
-                await on_progress(f"Navigating to {url} ({len(results) + 1}/{max_pages})")
-
-            try:
-                response = await page.goto(url, wait_until="networkidle", timeout=30_000)
-            except Exception as exc:
-                logger.warning("Failed to navigate to %s: %s", url, exc)
-                continue
-
-            # Wait for any lazy-loaded content
-            await page.wait_for_timeout(1000)
-
-            # Capture screenshot
-            screenshot_path = os.path.join(
-                SCREENSHOT_DIR, f"page_{len(results):03d}.png"
+        try:
+            context: BrowserContext = await browser.new_context(
+                viewport={"width": 1280, "height": 900},
+                ignore_https_errors=True,
             )
-            await page.screenshot(path=screenshot_path, full_page=True)
+            page: Page = await context.new_page()
 
-            # Gather metadata
-            response_headers: dict[str, str] = {}
-            status_code = 200
-            if response:
-                status_code = response.status
-                response_headers = await response.all_headers()
+            while queue and len(results) < max_pages:
+                url = queue.pop(0)
+                normalized = _normalize_url(url)
 
-            cookies = await context.cookies(url)
-            title = await page.title()
+                if normalized in visited:
+                    continue
+                visited.add(normalized)
 
-            results.append(
-                PageScreenshot(
-                    url=url,
-                    screenshot_path=screenshot_path,
-                    page_title=title,
-                    response_status=status_code,
-                    response_headers=response_headers,
-                    cookies=[_cookie_to_dict(c) for c in cookies],
+                if on_progress:
+                    await on_progress(f"Navigating to {url} ({len(results) + 1}/{max_pages})")
+
+                try:
+                    response = await page.goto(url, wait_until="networkidle", timeout=30_000)
+                except PlaywrightTimeout:
+                    logger.warning("Timeout navigating to %s", url)
+                    continue
+                except Exception as exc:
+                    logger.warning("Failed to navigate to %s: %s", url, exc)
+                    continue
+
+                # Wait for any lazy-loaded content
+                await page.wait_for_timeout(1000)
+
+                # Capture screenshot (wrapped in error boundary)
+                screenshot_path = os.path.join(
+                    SCREENSHOT_DIR, f"page_{len(results):03d}.png"
                 )
-            )
+                try:
+                    await page.screenshot(path=screenshot_path, full_page=True)
+                except Exception as exc:
+                    logger.warning("Failed to capture screenshot for %s: %s", url, exc)
+                    continue
 
-            # Discover same-domain links for further crawling
-            if len(results) < max_pages:
-                discovered = await _extract_links(page, base_domain)
-                for link in discovered:
-                    if _normalize_url(link) not in visited:
-                        queue.append(link)
+                # Gather metadata (each wrapped to avoid one failure losing all data)
+                response_headers: dict[str, str] = {}
+                status_code = 200
+                if response:
+                    status_code = response.status
+                    try:
+                        response_headers = await response.all_headers()
+                    except Exception as exc:
+                        logger.warning("Failed to read headers for %s: %s", url, exc)
 
-        await browser.close()
+                cookies: list[dict] = []
+                try:
+                    raw_cookies = await context.cookies(url)
+                    cookies = [_cookie_to_dict(c) for c in raw_cookies]
+                except Exception as exc:
+                    logger.warning("Failed to read cookies for %s: %s", url, exc)
+
+                title = ""
+                try:
+                    title = await page.title()
+                except Exception as exc:
+                    logger.warning("Failed to read page title for %s: %s", url, exc)
+
+                results.append(
+                    PageScreenshot(
+                        url=url,
+                        screenshot_path=screenshot_path,
+                        page_title=title,
+                        response_status=status_code,
+                        response_headers=response_headers,
+                        cookies=cookies,
+                    )
+                )
+
+                # Discover same-domain links for further crawling
+                if len(results) < max_pages:
+                    discovered = await _extract_links(page, base_domain)
+                    for link in discovered:
+                        if _normalize_url(link) not in visited:
+                            queue.append(link)
+        finally:
+            await browser.close()
 
     logger.info("Captured %d pages for %s", len(results), target_url)
     return results
@@ -137,14 +158,14 @@ def _normalize_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
 
 
-def _cookie_to_dict(cookie: dict) -> dict:
-    """Convert Playwright cookie object to a plain dict."""
-    return {
-        "name": cookie.get("name", ""),
-        "domain": cookie.get("domain", ""),
-        "path": cookie.get("path", "/"),
-        "secure": cookie.get("secure", False),
-        "httpOnly": cookie.get("httpOnly", False),
-        "sameSite": cookie.get("sameSite", ""),
-        "expires": cookie.get("expires", -1),
-    }
+def _cookie_to_dict(cookie: dict) -> CookieInfo:
+    """Convert Playwright cookie object to a typed CookieInfo model."""
+    return CookieInfo(
+        name=cookie.get("name", ""),
+        domain=cookie.get("domain", ""),
+        path=cookie.get("path", "/"),
+        secure=cookie.get("secure", False),
+        httpOnly=cookie.get("httpOnly", False),
+        sameSite=cookie.get("sameSite", ""),
+        expires=cookie.get("expires", -1),
+    )
