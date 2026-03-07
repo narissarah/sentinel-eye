@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from backend.agents.navigator import navigate_and_capture
-from backend.agents.analyzer import analyze_pages
+from backend.agents.analyzer import AnalyzerConfigError, analyze_pages, validate_api_key
 from backend.agents.reporter import generate_report, upload_report_to_gcs
 from backend.models.schemas import (
     ScanRequest,
@@ -27,6 +27,20 @@ from backend.models.schemas import (
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+
+
+def _check_startup_config() -> None:
+    """Log warnings for missing configuration at import time."""
+    key = os.environ.get("GOOGLE_API_KEY", "").strip()
+    if not key or key == "your-gemini-api-key-here":
+        logger.warning(
+            "⚠️  GOOGLE_API_KEY is not configured! "
+            "Scans will fail until a valid API key is set. "
+            "Get one at https://aistudio.google.com/apikey"
+        )
+
+
+_check_startup_config()
 
 app = FastAPI(
     title="SentinelEye",
@@ -107,6 +121,12 @@ async def start_scan(request: ScanRequest):
     """Start a new security scan for the given URL."""
     target_url = str(request.url)
 
+    # Fail fast if API key is missing — don't waste time navigating
+    try:
+        validate_api_key()
+    except AnalyzerConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
     # SSRF protection: validate target before scanning
     _validate_scan_target(target_url)
 
@@ -147,8 +167,21 @@ async def get_scan_status(scan_id: str):
 
 @app.get("/api/health")
 async def health():
-    """Health check endpoint."""
-    return {"status": "healthy", "service": "sentinel-eye"}
+    """Health check endpoint with configuration status."""
+    api_configured = True
+    api_error = None
+    try:
+        validate_api_key()
+    except AnalyzerConfigError as exc:
+        api_configured = False
+        api_error = str(exc)
+
+    return {
+        "status": "healthy" if api_configured else "degraded",
+        "service": "sentinel-eye",
+        "google_api_key_configured": api_configured,
+        **({"api_key_error": api_error} if api_error else {}),
+    }
 
 
 # Serve frontend
@@ -217,13 +250,34 @@ async def _run_scan(scan_id: str, target_url: str, max_pages: int):
     except TimeoutError:
         logger.error("Scan %s timed out after %ds", scan_id, SCAN_TIMEOUT_SECONDS)
         scans[scan_id]["status"] = ScanStatus.FAILED
-        scans[scan_id]["progress"] = f"Scan timed out after {SCAN_TIMEOUT_SECONDS}s"
+        scans[scan_id]["progress"] = (
+            f"Scan timed out after {SCAN_TIMEOUT_SECONDS}s. "
+            "The target site may be slow or unresponsive."
+        )
+
+    except AnalyzerConfigError as exc:
+        # Configuration errors get clear, actionable messages
+        logger.error("Scan %s config error: %s", scan_id, exc)
+        scans[scan_id]["status"] = ScanStatus.FAILED
+        scans[scan_id]["progress"] = str(exc)
 
     except Exception as exc:
         logger.exception("Scan %s failed: %s", scan_id, exc)
         scans[scan_id]["status"] = ScanStatus.FAILED
-        # Don't leak internal error details to client in production
-        scans[scan_id]["progress"] = f"Scan failed: {type(exc).__name__}"
+        # Provide useful error context without leaking internals
+        error_type = type(exc).__name__
+        if "api_key" in str(exc).lower() or "authenticate" in str(exc).lower():
+            scans[scan_id]["progress"] = (
+                "Scan failed: API authentication error. "
+                "Check that GOOGLE_API_KEY is valid."
+            )
+        elif "timeout" in str(exc).lower() or "timed out" in str(exc).lower():
+            scans[scan_id]["progress"] = (
+                "Scan failed: Connection timed out. "
+                "The target site may be unreachable."
+            )
+        else:
+            scans[scan_id]["progress"] = f"Scan failed: {error_type} — check server logs for details"
 
     finally:
         # Cleanup: remove temporary screenshot files

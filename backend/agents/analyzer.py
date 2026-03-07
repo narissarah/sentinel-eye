@@ -18,6 +18,10 @@ from backend.models.schemas import Finding, PageAnalysis, PageScreenshot, Severi
 
 logger = logging.getLogger(__name__)
 
+
+class AnalyzerConfigError(Exception):
+    """Raised when the analyzer is misconfigured (e.g. missing API key)."""
+
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
 
 SECURITY_ANALYSIS_PROMPT = """You are SentinelEye, an expert AI security auditor. Analyze this webpage screenshot and its metadata for security vulnerabilities.
@@ -54,6 +58,18 @@ Only report genuine findings. If the page looks secure, return an empty array []
 Return ONLY the JSON array, no markdown or other text."""
 
 
+def validate_api_key() -> str:
+    """Return the GOOGLE_API_KEY or raise a clear error if missing."""
+    key = os.environ.get("GOOGLE_API_KEY", "").strip()
+    if not key or key == "your-gemini-api-key-here":
+        raise AnalyzerConfigError(
+            "GOOGLE_API_KEY is not configured. "
+            "Set it in your .env file or environment variables. "
+            "Get a key at https://aistudio.google.com/apikey"
+        )
+    return key
+
+
 async def analyze_page(screenshot: PageScreenshot) -> PageAnalysis:
     """Analyze a single page screenshot with Gemini vision.
 
@@ -62,23 +78,43 @@ async def analyze_page(screenshot: PageScreenshot) -> PageAnalysis:
 
     Returns:
         PageAnalysis with list of security findings.
-    """
-    client = genai.Client(api_key=os.environ.get("GOOGLE_API_KEY"))
 
-    # Read screenshot as base64
+    Raises:
+        AnalyzerConfigError: If GOOGLE_API_KEY is missing or invalid.
+    """
+    api_key = validate_api_key()
+    client = genai.Client(api_key=api_key)
+
+    # Read screenshot
     image_path = Path(screenshot.screenshot_path)
     if not image_path.exists():
         logger.error("Screenshot not found: %s", screenshot.screenshot_path)
-        return PageAnalysis(url=screenshot.url, page_title=screenshot.page_title)
+        return PageAnalysis(
+            url=screenshot.url,
+            page_title=screenshot.page_title,
+            findings=[
+                Finding(
+                    category="error",
+                    title="Screenshot Missing",
+                    severity=SeverityLevel.INFO,
+                    description=f"Screenshot file not found: {screenshot.screenshot_path}",
+                    recommendation="This is an internal error. Try rescanning.",
+                    page_url=screenshot.url,
+                )
+            ],
+        )
 
     image_bytes = image_path.read_bytes()
+
+    # Serialize Pydantic models to dicts for JSON formatting
+    cookies_data = [c.model_dump() for c in screenshot.cookies] if screenshot.cookies else []
 
     prompt = SECURITY_ANALYSIS_PROMPT.format(
         url=screenshot.url,
         page_title=screenshot.page_title,
         status_code=screenshot.response_status,
         headers=json.dumps(screenshot.response_headers, indent=2),
-        cookies=json.dumps(screenshot.cookies, indent=2),
+        cookies=json.dumps(cookies_data, indent=2),
     )
 
     try:

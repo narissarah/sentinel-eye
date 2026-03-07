@@ -49,6 +49,11 @@ async def navigate_and_capture(
             context: BrowserContext = await browser.new_context(
                 viewport={"width": 1280, "height": 900},
                 ignore_https_errors=True,
+                user_agent=(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
             )
             page: Page = await context.new_page()
 
@@ -66,8 +71,17 @@ async def navigate_and_capture(
                 try:
                     response = await page.goto(url, wait_until="networkidle", timeout=30_000)
                 except PlaywrightTimeout:
-                    logger.warning("Timeout navigating to %s", url)
-                    continue
+                    # networkidle can hang on sites with persistent connections
+                    # (WebSockets, SSE, long-polling); fall back to domcontentloaded
+                    logger.info("networkidle timeout for %s, retrying with domcontentloaded", url)
+                    try:
+                        response = await page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+                    except PlaywrightTimeout:
+                        logger.warning("Timeout navigating to %s (both strategies)", url)
+                        continue
+                    except Exception as exc:
+                        logger.warning("Failed to navigate to %s on retry: %s", url, exc)
+                        continue
                 except Exception as exc:
                     logger.warning("Failed to navigate to %s: %s", url, exc)
                     continue
